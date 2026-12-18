@@ -34,7 +34,38 @@
 #define SEND_CMD(webrtc, cmd) \
     esp_webrtc_send_custom_data(webrtc, ESP_WEBRTC_CUSTOM_DATA_VIA_SIGNALING, (uint8_t *)cmd, strlen(cmd))
 #define ELEMS(arr)       sizeof(arr)/sizeof(arr[0])
-#define RTP_HEADER_SIZE  12
+#define RTP_HEADER_MIN   12
+
+/* Demo only: skip video PTs. Do not use PT>=96 — Opus is typically 111. */
+static bool rtp_pt_is_video(uint8_t pt)
+{
+    return pt == 26 /* JPEG */ || pt == 102 || pt == 106 /* H264 */;
+}
+
+/* RTP header may include CSRC list and/or header extension (e.g. TWCC). */
+static int rtp_hdr_len(const uint8_t *pkt, uint32_t size)
+{
+    if (!pkt || size < RTP_HEADER_MIN) {
+        return -1;
+    }
+    uint8_t cc = pkt[0] & 0x0f;
+    bool ext = (pkt[0] & 0x10) != 0;
+    uint32_t off = (uint32_t)RTP_HEADER_MIN + (uint32_t)cc * 4u;
+    if (off > size) {
+        return -1;
+    }
+    if (ext) {
+        if (off + 4 > size) {
+            return -1;
+        }
+        uint16_t ext_words = ((uint16_t)pkt[off + 2] << 8) | pkt[off + 3];
+        off += 4u + (uint32_t)ext_words * 4u;
+        if (off > size) {
+            return -1;
+        }
+    }
+    return (int)off;
+}
 
 typedef enum {
     DOOR_BELL_STATE_NONE,
@@ -327,17 +358,20 @@ static int webrtc_data_channel_closed(esp_peer_data_channel_info_t *ch, void *ct
 static int rtp_sender_get_encoded_size(esp_peer_rtp_frame_t *frame, bool *in_place, void *ctx)
 {
     rtp_transformer_ctx_t *t_ctx = (rtp_transformer_ctx_t *)ctx;
-    // Skip for video payload
-    if (frame->payload_type >= 96) {
+    if (rtp_pt_is_video(frame->payload_type)) {
         return ESP_PEER_ERR_NOT_SUPPORT;
     }
+    int hlen = rtp_hdr_len(frame->orig_data, frame->orig_size);
+    if (hlen < 0) {
+        t_ctx->error_count++;
+        return ESP_PEER_ERR_BAD_DATA;
+    }
     int tail_size = snprintf(NULL, 0, "TAIL_%" PRIu32, t_ctx->frame_count);
-    // Make sure encoded size < one MTU
-    frame->encoded_size = frame->orig_size + sizeof(uint32_t) * 2 + tail_size + 1;
+    /* [hdr][4B size][payload][4B tail_len][tail incl NUL] */
+    frame->encoded_size = frame->orig_size + sizeof(uint32_t) * 2 + (uint32_t)tail_size + 1;
     if (frame->encoded_size > 1300) {
         return ESP_PEER_ERR_NOT_SUPPORT;
     }
-    // Not support in place transform
     *in_place = false;
     return 0;
 }
@@ -345,37 +379,40 @@ static int rtp_sender_get_encoded_size(esp_peer_rtp_frame_t *frame, bool *in_pla
 static int rtp_sender_transform(esp_peer_rtp_frame_t *frame, void *ctx)
 {
     rtp_transformer_ctx_t *t_ctx = (rtp_transformer_ctx_t *)ctx;
-    // Skip for video payload
-    if (frame->payload_type >= 96 || frame->orig_size < RTP_HEADER_SIZE) {
+    if (rtp_pt_is_video(frame->payload_type)) {
         return ESP_PEER_ERR_NOT_SUPPORT;
+    }
+    int hlen = rtp_hdr_len(frame->orig_data, frame->orig_size);
+    if (hlen < 0 || !frame->encoded_data) {
+        t_ctx->error_count++;
+        return ESP_PEER_ERR_BAD_DATA;
     }
     char tail_string[64];
     int written = snprintf(tail_string, sizeof(tail_string), "TAIL_%" PRIu32, t_ctx->frame_count);
     tail_string[written] = '\0';
-    uint32_t tail_len = written + 1;
-    // Build new payload: [4-byte size][original payload][tail string]
+    uint32_t tail_len = (uint32_t)written + 1;
+    /* Wire layout after RTP header (matches browser Encoded Transform payload):
+     * [4B LE payload_size][payload][4B LE tail_len][tail] */
     uint32_t new_size = frame->orig_size + sizeof(uint32_t) * 2 + tail_len;
     uint8_t *new_data = frame->encoded_data;
-    int src_ofst = 0;
     int dst_ofst = 0;
-    memcpy(new_data + dst_ofst, frame->orig_data + src_ofst, RTP_HEADER_SIZE);
-    dst_ofst += RTP_HEADER_SIZE;
-    src_ofst += RTP_HEADER_SIZE;
+    memcpy(new_data + dst_ofst, frame->orig_data, (size_t)hlen);
+    dst_ofst += hlen;
 
-    uint32_t payload_size = frame->orig_size - RTP_HEADER_SIZE;
+    uint32_t payload_size = frame->orig_size - (uint32_t)hlen;
     memcpy(new_data + dst_ofst, &payload_size, sizeof(uint32_t));
-    dst_ofst += sizeof(uint32_t);
+    dst_ofst += (int)sizeof(uint32_t);
 
-    memcpy(new_data + dst_ofst, frame->orig_data + src_ofst, payload_size);
-    dst_ofst += payload_size;
+    memcpy(new_data + dst_ofst, frame->orig_data + hlen, payload_size);
+    dst_ofst += (int)payload_size;
     memcpy(new_data + dst_ofst, &tail_len, sizeof(uint32_t));
-    dst_ofst += sizeof(uint32_t);
+    dst_ofst += (int)sizeof(uint32_t);
     memcpy(new_data + dst_ofst, tail_string, tail_len);
-    dst_ofst += tail_len;
     frame->encoded_size = new_size;
     t_ctx->frame_count++;
     if (t_ctx->frame_count % 100 == 0) {
-        ESP_LOGI(TAG, "[SENDER] RTP transformed: frame_count=%u, error_count=%u",
+        ESP_LOGI(TAG, "[SENDER] RTP transformed: pt=%u hlen=%d payload=%u frame_count=%u err=%u",
+                 frame->payload_type, hlen, (unsigned)payload_size,
                  t_ctx->frame_count, t_ctx->error_count);
     }
     return 0;
@@ -384,24 +421,35 @@ static int rtp_sender_transform(esp_peer_rtp_frame_t *frame, void *ctx)
 static int rtp_receiver_get_encoded_size(esp_peer_rtp_frame_t *frame, bool *in_place, void *ctx)
 {
     rtp_transformer_ctx_t *t_ctx = (rtp_transformer_ctx_t *)ctx;
-    // Skip for video payload
-    if (frame->payload_type >= 96) {
+    if (rtp_pt_is_video(frame->payload_type)) {
         return ESP_PEER_ERR_NOT_SUPPORT;
     }
-    uint32_t original_size = 0;
-    memcpy(&original_size, frame->orig_data + RTP_HEADER_SIZE, sizeof(uint32_t));
-    if (RTP_HEADER_SIZE + original_size + sizeof(uint32_t) * 2 > frame->orig_size) {
+    int hlen = rtp_hdr_len(frame->orig_data, frame->orig_size);
+    if (hlen < 0 || frame->orig_size < (uint32_t)hlen + sizeof(uint32_t) * 2) {
         t_ctx->error_count++;
+        ESP_LOGW(TAG, "[RECEIVER] bad RTP hdr pt=%u size=%u err=%u",
+                 frame->payload_type, (unsigned)frame->orig_size, t_ctx->error_count);
+        return ESP_PEER_ERR_BAD_DATA;
+    }
+    uint32_t original_size = 0;
+    memcpy(&original_size, frame->orig_data + hlen, sizeof(uint32_t));
+    if ((uint32_t)hlen + original_size + sizeof(uint32_t) * 2 > frame->orig_size) {
+        t_ctx->error_count++;
+        ESP_LOGW(TAG, "[RECEIVER] size field overflow pt=%u hlen=%d orig=%u pkt=%u (TWCC/ext?)",
+                 frame->payload_type, hlen, (unsigned)original_size, (unsigned)frame->orig_size);
         return ESP_PEER_ERR_BAD_DATA;
     }
     uint32_t tail_size = 0;
-    memcpy(&tail_size, frame->orig_data + RTP_HEADER_SIZE + original_size + sizeof(uint32_t), sizeof(uint32_t));
-    uint32_t encoded_size = RTP_HEADER_SIZE + original_size + sizeof(uint32_t) * 2 + tail_size;
+    memcpy(&tail_size, frame->orig_data + hlen + original_size + sizeof(uint32_t), sizeof(uint32_t));
+    uint32_t encoded_size = (uint32_t)hlen + original_size + sizeof(uint32_t) * 2 + tail_size;
     if (encoded_size != frame->orig_size) {
         t_ctx->error_count++;
+        ESP_LOGW(TAG, "[RECEIVER] len mismatch pt=%u expect=%u got=%u hlen=%d payload=%u tail=%u",
+                 frame->payload_type, (unsigned)encoded_size, (unsigned)frame->orig_size,
+                 hlen, (unsigned)original_size, (unsigned)tail_size);
         return ESP_PEER_ERR_BAD_DATA;
     }
-    frame->encoded_size = RTP_HEADER_SIZE + original_size;
+    frame->encoded_size = (uint32_t)hlen + original_size;
     *in_place = true;
     return 0;
 }
@@ -409,31 +457,41 @@ static int rtp_receiver_get_encoded_size(esp_peer_rtp_frame_t *frame, bool *in_p
 static int rtp_receiver_transform(esp_peer_rtp_frame_t *frame, void *ctx)
 {
     rtp_transformer_ctx_t *t_ctx = (rtp_transformer_ctx_t *)ctx;
-    uint32_t original_size = 0;
-    uint8_t *original_data = NULL;
-    uint32_t tail_size = 0;
-    int ofst = RTP_HEADER_SIZE;
-    memcpy(&original_size, frame->orig_data + ofst, sizeof(uint32_t));
-    ofst += sizeof(uint32_t);
-    original_data = frame->orig_data + ofst;
-    ofst += original_size;
-    memcpy(&tail_size, frame->orig_data + ofst, sizeof(uint32_t));
-    ofst += sizeof(uint32_t);
-    char *tail_str = (char*)frame->orig_data + ofst;
-    t_ctx->frame_count++;
-    if (strncmp(tail_str, "TAIL_", 5) != 0) {
+    if (rtp_pt_is_video(frame->payload_type)) {
+        return ESP_PEER_ERR_NOT_SUPPORT;
+    }
+    int hlen = rtp_hdr_len(frame->orig_data, frame->orig_size);
+    if (hlen < 0) {
         t_ctx->error_count++;
         return ESP_PEER_ERR_BAD_DATA;
     }
-    if (frame->encoded_data != frame->orig_data) {
-        memcpy(frame->encoded_data, frame->orig_data, RTP_HEADER_SIZE);
-        memcpy(frame->encoded_data + RTP_HEADER_SIZE, original_data, original_size);
-    } else {
-        memmove(frame->orig_data + RTP_HEADER_SIZE, original_data, original_size);
+    uint32_t original_size = 0;
+    int ofst = hlen;
+    memcpy(&original_size, frame->orig_data + ofst, sizeof(uint32_t));
+    ofst += (int)sizeof(uint32_t);
+    uint8_t *original_data = frame->orig_data + ofst;
+    ofst += (int)original_size;
+    uint32_t tail_size = 0;
+    memcpy(&tail_size, frame->orig_data + ofst, sizeof(uint32_t));
+    ofst += (int)sizeof(uint32_t);
+    char *tail_str = (char *)frame->orig_data + ofst;
+    t_ctx->frame_count++;
+    if (tail_size < 5 || strncmp(tail_str, "TAIL_", 5) != 0) {
+        t_ctx->error_count++;
+        ESP_LOGW(TAG, "[RECEIVER] bad tail pt=%u payload=%u tail_len=%u",
+                 frame->payload_type, (unsigned)original_size, (unsigned)tail_size);
+        return ESP_PEER_ERR_BAD_DATA;
     }
-    frame->encoded_size = RTP_HEADER_SIZE + original_size;
+    if (frame->encoded_data != frame->orig_data) {
+        memcpy(frame->encoded_data, frame->orig_data, (size_t)hlen);
+        memcpy(frame->encoded_data + hlen, original_data, original_size);
+    } else {
+        memmove(frame->orig_data + hlen, original_data, original_size);
+    }
+    frame->encoded_size = (uint32_t)hlen + original_size;
     if (t_ctx->frame_count % 100 == 0) {
-        ESP_LOGI(TAG, "[RECEIVER] RTP transformed: frame_count=%u, error_count=%u",
+        ESP_LOGI(TAG, "[RECEIVER] RTP unwrapped: pt=%u hlen=%d payload=%u frame_count=%u err=%u",
+                 frame->payload_type, hlen, (unsigned)original_size,
                  t_ctx->frame_count, t_ctx->error_count);
     }
     return 0;
@@ -441,7 +499,6 @@ static int rtp_receiver_transform(esp_peer_rtp_frame_t *frame, void *ctx)
 
 static void setup_rtp_transformers(esp_peer_handle_t peer_handle)
 {
-    // Set up sender transformer
     esp_peer_rtp_transform_cb_t sender_transform_cb = {
         .get_encoded_size = rtp_sender_get_encoded_size,
         .transform = rtp_sender_transform,
@@ -455,7 +512,6 @@ static void setup_rtp_transformers(esp_peer_handle_t peer_handle)
     } else {
         ESP_LOGE(TAG, "Failed to set up RTP sender transformer: %d", ret);
     }
-    // Set up receiver transformer
     esp_peer_rtp_transform_cb_t receiver_transform_cb = {
         .get_encoded_size = rtp_receiver_get_encoded_size,
         .transform = rtp_receiver_transform,

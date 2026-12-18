@@ -6,6 +6,8 @@
  */
 
 #include "esp_peer.h"
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "dtls_srtp.h"
@@ -16,6 +18,14 @@ typedef struct {
     esp_peer_ops_t    ops;
     esp_peer_handle_t handle;
 } peer_wrapper_t;
+
+typedef struct {
+    bool    valid;
+    uint8_t local_candidate_type;
+    uint8_t local_transport;
+    uint8_t pair_candidate_type;
+    bool    uses_tcp_transport;
+} esp_peer_ice_summary_t;
 
 int esp_peer_open(esp_peer_cfg_t *cfg, const esp_peer_ops_t *ops, esp_peer_handle_t *handle)
 {
@@ -214,10 +224,21 @@ int esp_peer_get_paired_addr(esp_peer_handle_t handle, esp_peer_addr_t *addr)
     return peer_default_get_paired_addr(peer->handle, addr);
 }
 
-int esp_peer_pre_generate_cert(void)
+
+int WEAK peer_default_get_ice_summary(esp_peer_handle_t handle, esp_peer_ice_summary_t *out)
 {
-    int ret = dtls_srtp_gen_cert();
-    return ret == 0 ? ESP_PEER_ERR_NONE : ESP_PEER_ERR_FAIL;
+    (void)handle;
+    (void)out;
+    return ESP_PEER_ERR_NOT_SUPPORT;
+}
+
+int esp_peer_get_ice_summary(esp_peer_handle_t peer, esp_peer_ice_summary_t *out)
+{
+    if (peer == NULL || out == NULL) {
+        return ESP_PEER_ERR_INVALID_ARG;
+    }
+    peer_wrapper_t *w = (peer_wrapper_t *)peer;
+    return peer_default_get_ice_summary(w->handle, out);
 }
 
 int WEAK peer_default_set_peer_prefer_codec(esp_peer_handle_t handle, esp_peer_codec_caps_t codec_caps)
@@ -234,5 +255,11 @@ int esp_peer_set_peer_prefer_codec(esp_peer_handle_t handle, esp_peer_codec_caps
     }
     peer_wrapper_t *w = (peer_wrapper_t *)handle;
     return peer_default_set_peer_prefer_codec(w->handle, codec_caps);
+}
+
+int esp_peer_pre_generate_cert(void)
+{
+    int ret = dtls_srtp_gen_cert();
+    return ret == 0 ? ESP_PEER_ERR_NONE : ESP_PEER_ERR_FAIL;
 }
 

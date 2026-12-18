@@ -94,7 +94,8 @@ typedef enum {
     ESP_PEER_MEDIA_DIR_NONE      = 0,
     ESP_PEER_MEDIA_DIR_SEND_ONLY = (1 << 0), /*!< Send only */
     ESP_PEER_MEDIA_DIR_RECV_ONLY = (1 << 1), /*!< Receive only */
-    ESP_PEER_MEDIA_DIR_SEND_RECV = ESP_PEER_MEDIA_DIR_SEND_ONLY | ESP_PEER_MEDIA_DIR_RECV_ONLY, /*!< Send and receive both */
+    ESP_PEER_MEDIA_DIR_SEND_RECV = ESP_PEER_MEDIA_DIR_SEND_ONLY | ESP_PEER_MEDIA_DIR_RECV_ONLY,
+    /*!< Send and receive both */
 } esp_peer_media_dir_t;
 
 /**
@@ -165,8 +166,8 @@ typedef enum {
  * @brief  Peer message
  *
  * @note  `ESP_PEER_MSG_TYPE_SDP` data is a full SDP document. Local ICE candidates
- *         appear as `a=candidate:` lines inside that SDP (`on_msg`).
- *        `ESP_PEER_MSG_TYPE_CANDIDATE` data must be the bare candidate string that
+ *        appear as `a=candidate:` lines inside that SDP (`on_msg`).
+ * @note  `ESP_PEER_MSG_TYPE_CANDIDATE` data must be the bare candidate string that
  *        browsers expose as `RTCIceCandidate.candidate`, starting with `candidate:`
  *        (no `a=` prefix). Example:
  *        `candidate:2097256870 1 udp 2122260223 10.0.0.1 53472 typ host`
@@ -253,7 +254,7 @@ typedef struct {
     esp_peer_ice_trans_policy_t  ice_trans_policy;    /*!< ICE transport policy */
     esp_peer_audio_stream_info_t audio_info;          /*!< Audio codec; required if audio_dir != NONE (incl. recvonly) */
     esp_peer_video_stream_info_t video_info;          /*!< Video codec; required if video_dir != NONE (incl. recvonly) */
-    esp_peer_codec_caps_t        codec_caps;          /*!< Optional, supported codecs send in SDP, 0 = single send codec */
+    esp_peer_codec_caps_t        codec_caps;          /*!< Extra codec mask, 0 = single send codec */
     esp_peer_media_dir_t         audio_dir;           /*!< Audio transmission direction */
     esp_peer_media_dir_t         video_dir;           /*!< Video transmission direction */
     bool                         no_auto_reconnect;   /*!< Disable auto reconnect if connected fail */
@@ -479,7 +480,7 @@ typedef struct {
      * @brief  Set RTP transformer for peer
      *
      * @param[in]  handle        Peer handle
-     * @param[in]  role          RTP transform role
+     * @param[in]  role          RTP transform role (sender/receiver)
      * @param[in]  transform_cb  Transform callback
      * @param[in]  ctx           Callback context
      *
@@ -570,13 +571,13 @@ int esp_peer_update_ice_info(esp_peer_handle_t peer, esp_peer_role_t role, esp_p
  * @brief  Set RTP transformer for peer
  *
  * @param[in]  handle        Peer handle
- * @param[in]  role          RTP transform role
+ * @param[in]  role          RTP transform role (sender/receiver)
  * @param[in]  transform_cb  Transform callback (set to NULL to disable transformer)
  * @param[in]  ctx           Callback context
  *
  * @return
  *       - 0      On success
- *       - Others Failed to get encoded size
+ *       - Others Failed to set
  */
 int esp_peer_set_rtp_transformer(esp_peer_handle_t handle, esp_peer_rtp_transform_role_t role,
                                  esp_peer_rtp_transform_cb_t *transform_cb, void *ctx);
@@ -716,16 +717,6 @@ int esp_peer_close(esp_peer_handle_t peer);
 
 /**
  * @brief  Pre-generates cryptographic materials for DTLS handshake to optimize connection establishment
- *
- * @note  This function generates and caches X.509 certificates and associated private keys
- *          that will be used for subsequent DTLS handshakes. Pre-generation is recommended
- *          because:
- *          - Cryptographic operations during runtime can significantly delay connection establishment
- *          - Certificate generation is computationally intensive
- *          - Reusing pre-generated materials maintains security while improving performance
- *       Important considerations:
- *       - Generated materials are stored in internal memory and persist until reset
- *       - Each call overwrites any previously generated materials
  *
  * @return
  *       - ESP_PEER_ERR_NONE  On success

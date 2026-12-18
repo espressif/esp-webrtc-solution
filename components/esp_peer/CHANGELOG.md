@@ -1,5 +1,29 @@
 # Changelog
 
+## v1.6.0
+
+### Features
+
+- Added `a=tls-id` signaling and DTLS restart when remote `a=tls-id` changes (RFC 8842)
+- Added REMB send path (`peer_send_remb`), gated by `on_remb` and mutually exclusive with negotiated TWCC
+- Added SDP/ICE compliance attributes: `a=ice-options:ice2`, `a=end-of-candidates`, `a=remote-candidates`
+- Added standalone `test_apps/` on-device UT suite (local + Chromium interop, including REMB/TWCC)
+
+### Bug Fixes
+
+- Fixed relay-only ICE forming no checklist when the peer has only host candidates. A local TURN relay now pairs with remote candidates of the same family and transport, and the check stays on the TURN allocation
+- Fixed DCEP stream ID parity vs DTLS role; reject mismatch with RE-CONFIG stream reset (RFC 8832)
+- Fixed DTLS-SRTP NULL profile negotiation; map and enforce chosen AES_CM_128_HMAC_SHA1_80/32 only (RFC 5764/8827)
+- Fixed TURN relay send path to always use `ChannelData` when selected pair is relay
+- Fixed `a=max-message-size` enforcement (`ESP_PEER_ERR_OVER_LIMITED`) and default 64 KiB when omitted
+- Fixed `a=sctp-port` negotiation and SCTP INIT/INIT_ACK port validation; reject missing/`0` datachannel m-line (RFC 8841)
+- Fixed DTLS remote certificate fingerprint verification before SRTP key setup
+- Fixed SDP/ICE answer rules: `a=ice-mismatch` abort, ice-lite controlling switch, SAVPF-only media, mirror `a=rtcp-mux`/`a=rtcp-fb`, `m=application 9`, `sdes:mid` extmap
+- Fixed truncated/malformed H.264 FU-A and CSRC/extension bounds rejection at RTP decoder
+- Fixed `RTCP_BYE` clearing remote SSRC and allow unsignaled SSRC re-bind when PT matches negotiated codec
+- Kept verified SRTP auth drop, ephemeral UDP on restart, STUN integrity/USERNAME checks, and CSPRNG tokens
+- Fixed failed to send NACK RTP packet if lost only 1 or 2 only
+
 ## v1.5.8
 
 ### Bug Fixes

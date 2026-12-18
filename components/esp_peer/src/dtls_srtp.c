@@ -162,6 +162,7 @@ dtls_srtp_t *dtls_srtp_init(dtls_srtp_cfg_t *cfg)
         dtls_srtp->ctx = cfg->ctx;
         dtls_srtp->udp_send = cfg->udp_send;
         dtls_srtp->udp_recv = cfg->udp_recv;
+        dtls_srtp->get_remote_fingerprint = cfg->get_remote_fingerprint;
 
         mbedtls_ssl_config_init(&dtls_srtp->conf);
         mbedtls_ssl_init(&dtls_srtp->ssl);
@@ -187,10 +188,8 @@ dtls_srtp_t *dtls_srtp_init(dtls_srtp_cfg_t *cfg)
         ret = mbedtls_ssl_conf_own_cert(&dtls_srtp->conf, &dtls_srtp->cert, &dtls_srtp->pkey);
         BREAK_ON_FAIL(ret);
         mbedtls_ssl_conf_rng(&dtls_srtp->conf, mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
-        if (dtls_srtp->role == DTLS_SRTP_ROLE_CLIENT) {
-            mbedtls_ssl_conf_authmode(&dtls_srtp->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
-        }
-        mbedtls_ssl_conf_read_timeout(&dtls_srtp->conf, 1000);
+        dtls_srtp_conf_verify_peer(dtls_srtp);
+        mbedtls_ssl_conf_read_timeout(&dtls_srtp->conf, 0);
         mbedtls_ssl_conf_handshake_timeout(&dtls_srtp->conf, 1000, 6000);
         mbedtls_ssl_conf_dtls_anti_replay(&dtls_srtp->conf, MBEDTLS_SSL_ANTI_REPLAY_DISABLED);
 
@@ -201,6 +200,7 @@ dtls_srtp_t *dtls_srtp_init(dtls_srtp_cfg_t *cfg)
         mbedtls_ssl_conf_srtp_mki_value_supported(&dtls_srtp->conf, MBEDTLS_SSL_DTLS_SRTP_MKI_UNSUPPORTED);
         ret = mbedtls_ssl_setup(&dtls_srtp->ssl, &dtls_srtp->conf);
         BREAK_ON_FAIL(ret);
+        mbedtls_ssl_set_hostname(&dtls_srtp->ssl, NULL);
         mbedtls_ssl_set_mtu(&dtls_srtp->ssl, DTLS_MTU_SIZE);
         return dtls_srtp;
     } while (0);
@@ -252,6 +252,7 @@ void dtls_srtp_reset_session(dtls_srtp_t *dtls_srtp, dtls_srtp_role_t role)
     }
     mbedtls_ssl_session_reset(&dtls_srtp->ssl);
     mbedtls_timing_set_delay(&dtls_srtp->timer, 0, 0);
+    dtls_srtp->hs_resumable = 0;
 #if defined(DTLS_USE_CH_REASM_BIO)
     dtls_srtp_ch_reasm_free(dtls_srtp);
 #endif
@@ -274,12 +275,13 @@ void dtls_srtp_reset_session(dtls_srtp_t *dtls_srtp, dtls_srtp_role_t role)
                                         MBEDTLS_SSL_PRESET_DEFAULT);
             dtls_srtp_conf_force_dtls12(&dtls_srtp->conf);
             dtls_srtp_conf_cipher_pref(&dtls_srtp->conf);
-            mbedtls_ssl_conf_authmode(&dtls_srtp->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
         }
+        dtls_srtp->role = role;
+        dtls_srtp_conf_verify_peer(dtls_srtp);
         mbedtls_ssl_conf_ca_chain(&dtls_srtp->conf, &dtls_srtp->cert, NULL);
         mbedtls_ssl_conf_own_cert(&dtls_srtp->conf, &dtls_srtp->cert, &dtls_srtp->pkey);
         mbedtls_ssl_conf_rng(&dtls_srtp->conf, mbedtls_ctr_drbg_random, &dtls_srtp->ctr_drbg);
-        mbedtls_ssl_conf_read_timeout(&dtls_srtp->conf, 1000);
+        mbedtls_ssl_conf_read_timeout(&dtls_srtp->conf, 0);
         mbedtls_ssl_conf_handshake_timeout(&dtls_srtp->conf, 1000, 6000);
         mbedtls_ssl_conf_dtls_srtp_protection_profiles(&dtls_srtp->conf, default_profiles);
         mbedtls_ssl_conf_srtp_mki_value_supported(&dtls_srtp->conf, MBEDTLS_SSL_DTLS_SRTP_MKI_UNSUPPORTED);
@@ -287,8 +289,8 @@ void dtls_srtp_reset_session(dtls_srtp_t *dtls_srtp, dtls_srtp_role_t role)
         mbedtls_ssl_free(&dtls_srtp->ssl);
         mbedtls_ssl_init(&dtls_srtp->ssl);
         mbedtls_ssl_setup(&dtls_srtp->ssl, &dtls_srtp->conf);
+        mbedtls_ssl_set_hostname(&dtls_srtp->ssl, NULL);
         mbedtls_ssl_set_mtu(&dtls_srtp->ssl, DTLS_MTU_SIZE);
-        dtls_srtp->role = role;
     }
     dtls_srtp->state = DTLS_SRTP_STATE_INIT;
 }

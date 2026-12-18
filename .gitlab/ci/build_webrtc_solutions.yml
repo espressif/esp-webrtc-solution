@@ -33,6 +33,16 @@
 
 build_matrix:
   extends: .build_solutions
+  # Jobs with no rules are left out of merge request pipelines. Keep every
+  # existing example build on those pipelines; esp_peer UT is added separately.
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "pipeline"'
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
   parallel:
     matrix:
       - CI_BUILD_FOLDER: ["solutions/doorbell_demo"]
@@ -82,7 +92,11 @@ build_matrix:
         WITH_BOARD_MANAGER: "1"
 
 stages:
+  - pre_check
   - build
+  - deploy
+  - target_test
+  - report
 
 variables:
   DOCKER_IMAGE: ${CI_DOCKER_REGISTRY}/esp-env-v5.4:1

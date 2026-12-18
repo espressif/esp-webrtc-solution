@@ -5,19 +5,27 @@
  * See LICENSE file for details.
  */
 
+#pragma once
+
+#ifndef MBEDTLS_ALLOW_PRIVATE_ACCESS
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
+#endif
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include "dtls_srtp.h"
 #include "mbedtls/ssl.h"
 #include "mbedtls/md.h"
-#include "dtls_srtp.h"
 #include "esp_random.h"
 #include "esp_log.h"
 #include "peer_utils.h"
-
-#pragma once
 
 /*
  * Shared DTLS-SRTP functions reused by both IDF v5 and v6 implementations.
@@ -41,8 +49,8 @@ extern void measure_start(const char *tag);
 extern void measure_stop(const char *tag);
 
 static const mbedtls_ssl_srtp_profile default_profiles[] = {
-    MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80, MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32,
-    MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_80, MBEDTLS_TLS_SRTP_NULL_HMAC_SHA1_32,
+    MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80,
+    MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32,
     MBEDTLS_TLS_SRTP_UNSET
 };
 
@@ -114,6 +122,117 @@ static void dtls_srtp_x509_digest(const mbedtls_x509_crt *crt, char *buf)
     *(--buf) = '\0';
 }
 
+static int dtls_srtp_hex_val(char c)
+{
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return c - 'A' + 10;
+    }
+    return -1;
+}
+
+static bool dtls_srtp_verify_fingerprint(const char *fp, const mbedtls_x509_crt *crt)
+{
+    if (fp == NULL || crt == NULL || crt->raw.p == NULL || crt->raw.len == 0) {
+        return false;
+    }
+    while (*fp == ' ' || *fp == '\t') {
+        fp++;
+    }
+    mbedtls_md_type_t md_type = MBEDTLS_MD_NONE;
+    size_t alg_len = 0;
+    if (strncasecmp(fp, "sha-256", 7) == 0) {
+        md_type = MBEDTLS_MD_SHA256;
+        alg_len = 7;
+    } else if (strncasecmp(fp, "sha-384", 7) == 0) {
+        md_type = MBEDTLS_MD_SHA384;
+        alg_len = 7;
+    } else if (strncasecmp(fp, "sha-512", 7) == 0) {
+        md_type = MBEDTLS_MD_SHA512;
+        alg_len = 7;
+    } else if (strncasecmp(fp, "sha-1", 5) == 0) {
+        md_type = MBEDTLS_MD_SHA1;
+        alg_len = 5;
+    } else {
+        return false;
+    }
+    fp += alg_len;
+    if (*fp != ' ' && *fp != '\t') {
+        return false;
+    }
+    while (*fp == ' ' || *fp == '\t') {
+        fp++;
+    }
+    const mbedtls_md_info_t *md_info = mbedtls_md_info_from_type(md_type);
+    if (md_info == NULL) {
+        return false;
+    }
+    size_t md_len = mbedtls_md_get_size(md_info);
+    if (md_len == 0 || md_len > 64) {
+        return false;
+    }
+    unsigned char expected[64];
+    for (size_t i = 0; i < md_len; i++) {
+        int hi = dtls_srtp_hex_val(fp[0]);
+        int lo = dtls_srtp_hex_val(fp[1]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        expected[i] = (unsigned char)((hi << 4) | lo);
+        fp += 2;
+        if (i + 1 < md_len) {
+            if (*fp != ':') {
+                return false;
+            }
+            fp++;
+        }
+    }
+    while (*fp == ' ' || *fp == '\t' || *fp == '\r' || *fp == '\n') {
+        fp++;
+    }
+    if (*fp != '\0') {
+        return false;
+    }
+    unsigned char actual[64];
+    if (mbedtls_md(md_info, crt->raw.p, crt->raw.len, actual) != 0) {
+        return false;
+    }
+    return memcmp(actual, expected, md_len) == 0;
+}
+
+static int dtls_srtp_verify_cert(void *data, mbedtls_x509_crt *crt, int depth, uint32_t *flags)
+{
+    dtls_srtp_t *dtls_srtp = (dtls_srtp_t *)data;
+    if (depth > 0) {
+        *flags = 0;
+        return 0;
+    }
+    const char *fp = (dtls_srtp && dtls_srtp->get_remote_fingerprint) ?
+                     dtls_srtp->get_remote_fingerprint(dtls_srtp->ctx) : NULL;
+    if (!dtls_srtp_verify_fingerprint(fp, crt)) {
+        ESP_LOGE(TAG, "Remote DTLS certificate fingerprint mismatch");
+        *flags |= MBEDTLS_X509_BADCERT_OTHER;
+        return MBEDTLS_ERR_X509_CERT_VERIFY_FAILED;
+    }
+    *flags = 0;
+    return 0;
+}
+
+static inline void dtls_srtp_conf_verify_peer(dtls_srtp_t *dtls_srtp)
+{
+    if (dtls_srtp->get_remote_fingerprint) {
+        mbedtls_ssl_conf_authmode(&dtls_srtp->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
+        mbedtls_ssl_conf_verify(&dtls_srtp->conf, dtls_srtp_verify_cert, dtls_srtp);
+    } else if (dtls_srtp->role == DTLS_SRTP_ROLE_CLIENT) {
+        mbedtls_ssl_conf_authmode(&dtls_srtp->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
+    }
+}
+
 static int check_srtp(bool init)
 {
     static int init_count = 0;
@@ -140,6 +259,22 @@ static int check_srtp(bool init)
     return 0;
 }
 
+static bool dtls_srtp_apply_profile(mbedtls_ssl_srtp_profile profile, srtp_policy_t *policy)
+{
+    switch (profile) {
+        case MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80:
+            srtp_crypto_policy_set_aes_cm_128_hmac_sha1_80(&policy->rtp);
+            srtp_crypto_policy_set_rtcp_default(&policy->rtcp);
+            return true;
+        case MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32:
+            srtp_crypto_policy_set_aes_cm_128_hmac_sha1_32(&policy->rtp);
+            srtp_crypto_policy_set_rtcp_default(&policy->rtcp);
+            return true;
+        default:
+            return false;
+    }
+}
+
 static void dtls_srtp_key_derivation(void *context, mbedtls_ssl_key_export_type secret_type,
                                      const unsigned char *secret, size_t secret_len,
                                      const unsigned char client_random[32], const unsigned char server_random[32],
@@ -152,6 +287,19 @@ static void dtls_srtp_key_derivation(void *context, mbedtls_ssl_key_export_type 
     uint8_t key_material[DTLS_SRTP_KEY_MATERIAL_LENGTH];
 
     (void)secret_type;
+    mbedtls_dtls_srtp_info srtp_info;
+    memset(&srtp_info, 0, sizeof(srtp_info));
+    mbedtls_ssl_get_dtls_srtp_negotiation_result(&dtls_srtp->ssl, &srtp_info);
+    mbedtls_ssl_srtp_profile profile = srtp_info.chosen_dtls_srtp_profile;
+
+    memset(&dtls_srtp->remote_policy, 0, sizeof(dtls_srtp->remote_policy));
+    memset(&dtls_srtp->local_policy, 0, sizeof(dtls_srtp->local_policy));
+    if (!dtls_srtp_apply_profile(profile, &dtls_srtp->remote_policy) ||
+        !dtls_srtp_apply_profile(profile, &dtls_srtp->local_policy)) {
+        ESP_LOGE(TAG, "Unsupported or unnegotiated DTLS-SRTP profile: 0x%x", (unsigned)profile);
+        return;
+    }
+
     memcpy(randbytes, client_random, 32);
     memcpy(randbytes + 32, server_random, 32);
 #ifdef DUMP_DTLS_KEY
@@ -172,9 +320,6 @@ static void dtls_srtp_key_derivation(void *context, mbedtls_ssl_key_export_type 
         ESP_LOGE(TAG, "Fail to export key material ret %d", ret);
         return;
     }
-    memset(&dtls_srtp->remote_policy, 0, sizeof(dtls_srtp->remote_policy));
-    srtp_crypto_policy_set_rtp_default(&dtls_srtp->remote_policy.rtp);
-    srtp_crypto_policy_set_rtcp_default(&dtls_srtp->remote_policy.rtcp);
 
     memcpy(dtls_srtp->remote_policy_key, key_material, SRTP_MASTER_KEY_LENGTH);
     memcpy(dtls_srtp->remote_policy_key + SRTP_MASTER_KEY_LENGTH,
@@ -184,15 +329,15 @@ static void dtls_srtp_key_derivation(void *context, mbedtls_ssl_key_export_type 
     dtls_srtp->remote_policy.key = dtls_srtp->remote_policy_key;
     dtls_srtp->remote_policy.next = NULL;
     srtp_t *send_session = (dtls_srtp->role == DTLS_SRTP_ROLE_SERVER) ? &dtls_srtp->srtp_in : &dtls_srtp->srtp_out;
+    if (*send_session) {
+        srtp_dealloc(*send_session);
+        *send_session = NULL;
+    }
     ret = srtp_create(send_session, &dtls_srtp->remote_policy);
     if (ret != srtp_err_status_ok) {
         ESP_LOGE(TAG, "Fail to create in SRTP session ret %d", ret);
         return;
     }
-
-    memset(&dtls_srtp->local_policy, 0, sizeof(dtls_srtp->local_policy));
-    srtp_crypto_policy_set_rtp_default(&dtls_srtp->local_policy.rtp);
-    srtp_crypto_policy_set_rtcp_default(&dtls_srtp->local_policy.rtcp);
 
     memcpy(dtls_srtp->local_policy_key, key_material + SRTP_MASTER_KEY_LENGTH, SRTP_MASTER_KEY_LENGTH);
     memcpy(dtls_srtp->local_policy_key + SRTP_MASTER_KEY_LENGTH,
@@ -203,12 +348,16 @@ static void dtls_srtp_key_derivation(void *context, mbedtls_ssl_key_export_type 
     dtls_srtp->local_policy.key = dtls_srtp->local_policy_key;
     dtls_srtp->local_policy.next = NULL;
     srtp_t *recv_session = (dtls_srtp->role == DTLS_SRTP_ROLE_SERVER) ? &dtls_srtp->srtp_out : &dtls_srtp->srtp_in;
+    if (*recv_session) {
+        srtp_dealloc(*recv_session);
+        *recv_session = NULL;
+    }
     ret = srtp_create(recv_session, &dtls_srtp->local_policy);
     if (ret != srtp_err_status_ok) {
         ESP_LOGE(TAG, "Fail to create out SRTP session ret %d", ret);
         return;
     }
-    ESP_LOGI(TAG, "SRTP connected OK");
+    ESP_LOGI(TAG, "SRTP connected OK (profile=0x%x)", (unsigned)profile);
     dtls_srtp->state = DTLS_SRTP_STATE_CONNECTED;
 }
 
@@ -533,42 +682,53 @@ static int dtls_srtp_bio_recv(void *ctx, unsigned char *buf, size_t len)
 static int dtls_srtp_do_handshake(dtls_srtp_t *dtls_srtp)
 {
     int ret;
-#if defined(DTLS_USE_CH_REASM_BIO)
     int want_read_loops = 0;
-#endif
-    /* Re-pin before every attempt; -0x6e00 is consistent with STREAM mapping of fefd. */
-    dtls_srtp_conf_force_dtls12(&dtls_srtp->conf);
-    /* Clear any leftover delay from a previous session on this instance. */
-    mbedtls_timing_set_delay(&dtls_srtp->timer, 0, 0);
-    mbedtls_ssl_set_timer_cb(&dtls_srtp->ssl, &dtls_srtp->timer, mbedtls_timing_set_delay,
-                             mbedtls_timing_get_delay);
-    mbedtls_ssl_set_export_keys_cb(&dtls_srtp->ssl, dtls_srtp_key_derivation, dtls_srtp);
+    int timer_retries = 0;
+
+    if (!dtls_srtp->hs_resumable) {
+        /* Re-pin before every attempt; -0x6e00 is consistent with STREAM mapping of fefd. */
+        dtls_srtp_conf_force_dtls12(&dtls_srtp->conf);
+        /* Clear any leftover delay from a previous session on this instance. */
+        mbedtls_timing_set_delay(&dtls_srtp->timer, 0, 0);
+        mbedtls_ssl_set_timer_cb(&dtls_srtp->ssl, &dtls_srtp->timer, mbedtls_timing_set_delay,
+                                 mbedtls_timing_get_delay);
+        mbedtls_ssl_set_export_keys_cb(&dtls_srtp->ssl, dtls_srtp_key_derivation, dtls_srtp);
 #if defined(DTLS_USE_CH_REASM_BIO)
-    mbedtls_ssl_set_bio(&dtls_srtp->ssl, dtls_srtp, dtls_srtp->udp_send, dtls_srtp_bio_recv, NULL);
+        mbedtls_ssl_set_bio(&dtls_srtp->ssl, dtls_srtp, dtls_srtp->udp_send, dtls_srtp_bio_recv, NULL);
 #else
-    mbedtls_ssl_set_bio(&dtls_srtp->ssl, dtls_srtp, dtls_srtp->udp_send, dtls_srtp->udp_recv, NULL);
+        mbedtls_ssl_set_bio(&dtls_srtp->ssl, dtls_srtp, dtls_srtp->udp_send, dtls_srtp->udp_recv, NULL);
 #endif
+    }
 
     do {
         ret = mbedtls_ssl_handshake(&dtls_srtp->ssl);
-#if defined(DTLS_USE_CH_REASM_BIO)
         if (ret == MBEDTLS_ERR_SSL_WANT_READ) {
+            /* If the DTLS retransmit timer expired while waiting in recv,
+             * re-enter mbedtls_ssl_handshake immediately so it can resend now. */
+            if (mbedtls_timing_get_delay(&dtls_srtp->timer) == 2 && timer_retries++ < 2) {
+                continue;
+            }
+#if defined(DTLS_USE_CH_REASM_BIO)
             /*
              * While a fragmented ClientHello is buffered, keep calling so the
              * BIO can pull the remaining UDP fragments in this handshake attempt.
-             * Only yield to the peer after too many empty reads.
              */
-            if (++want_read_loops >= (dtls_srtp->ch_active ? (DTLS_CH_RECV_MAX_ATTEMPTS * 4)
-                                                           : DTLS_CH_RECV_MAX_ATTEMPTS)) {
+            int max_loops = dtls_srtp->ch_active ? (DTLS_CH_RECV_MAX_ATTEMPTS * 4) : 1;
+#else
+            int max_loops = 1;
+#endif
+            if (++want_read_loops >= max_loops) {
                 break;
             }
             continue;
         }
         want_read_loops = 0;
-#endif
     } while (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
-    if (ret == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+
+    dtls_srtp->hs_resumable = (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_WANT_WRITE);
+    if (ret != 0 && !dtls_srtp->hs_resumable && ret != MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
         mbedtls_ssl_session_reset(&dtls_srtp->ssl);
+        mbedtls_timing_set_delay(&dtls_srtp->timer, 0, 0);
     }
     return ret;
 }
@@ -576,18 +736,22 @@ static int dtls_srtp_do_handshake(dtls_srtp_t *dtls_srtp)
 static int dtls_srtp_handshake_server(dtls_srtp_t *dtls_srtp)
 {
     int ret;
-    ESP_LOGI(TAG, "Start to do server handshake");
+    if (!dtls_srtp->hs_resumable) {
+        ESP_LOGI(TAG, "Start to do server handshake");
+    }
     while (1) {
-        unsigned char client_ip[] = "test";
-        dtls_srtp_conf_force_dtls12(&dtls_srtp->conf);
-        mbedtls_ssl_session_reset(&dtls_srtp->ssl);
-        mbedtls_ssl_set_client_transport_id(&dtls_srtp->ssl, client_ip, sizeof(client_ip));
+        if (!dtls_srtp->hs_resumable) {
+            unsigned char client_ip[] = "test";
+            dtls_srtp_conf_force_dtls12(&dtls_srtp->conf);
+            mbedtls_ssl_session_reset(&dtls_srtp->ssl);
+            mbedtls_ssl_set_client_transport_id(&dtls_srtp->ssl, client_ip, sizeof(client_ip));
 #if defined(DTLS_USE_CH_REASM_BIO)
-        /* Drop stale queued bytes; keep in-progress fragment assembly in ch_buf. */
-        if (!dtls_srtp->ch_active) {
-            dtls_srtp_ch_pending_clear(dtls_srtp);
-        }
+            /* Drop stale queued bytes; keep in-progress fragment assembly in ch_buf. */
+            if (!dtls_srtp->ch_active) {
+                dtls_srtp_ch_pending_clear(dtls_srtp);
+            }
 #endif
+        }
         ret = dtls_srtp_do_handshake(dtls_srtp);
         if (ret != MBEDTLS_ERR_SSL_HELLO_VERIFY_REQUIRED) {
 #if defined(DTLS_USE_CH_REASM_BIO)
@@ -596,11 +760,11 @@ static int dtls_srtp_handshake_server(dtls_srtp_t *dtls_srtp)
                 return ret;
             }
             /* Hard failure: drop partial reassembly so next attempt starts clean. */
-            if (ret != 0 && ret != MBEDTLS_ERR_SSL_WANT_READ) {
+            if (ret != 0 && !dtls_srtp->hs_resumable) {
                 dtls_srtp_ch_reasm_free(dtls_srtp);
             }
 #endif
-            if (ret != 0 && ret != MBEDTLS_ERR_SSL_WANT_READ) {
+            if (ret != 0 && !dtls_srtp->hs_resumable) {
                 ESP_LOGE(TAG, "Server handshake return -0x%.4x", (unsigned int)-ret);
             }
             break;
@@ -613,8 +777,10 @@ static int dtls_srtp_handshake_client(dtls_srtp_t *dtls_srtp)
 {
     int ret = dtls_srtp_do_handshake(dtls_srtp);
     if (ret != 0) {
-        ESP_LOGE(TAG, "CLient handshake fail ret -0x%.4x", (unsigned int)-ret);
-        return -1;
+        if (!dtls_srtp->hs_resumable) {
+            ESP_LOGE(TAG, "CLient handshake fail ret -0x%.4x", (unsigned int)-ret);
+        }
+        return ret;
     }
     int flags;
     if ((flags = mbedtls_ssl_get_verify_result(&dtls_srtp->ssl)) != 0) {
@@ -652,7 +818,15 @@ int dtls_srtp_handshake(dtls_srtp_t *dtls_srtp)
 #endif
     }
     mbedtls_dtls_srtp_info dtls_srtp_negotiation_result;
+    memset(&dtls_srtp_negotiation_result, 0, sizeof(dtls_srtp_negotiation_result));
     mbedtls_ssl_get_dtls_srtp_negotiation_result(&dtls_srtp->ssl, &dtls_srtp_negotiation_result);
+    if (ret == 0 &&
+        (dtls_srtp_negotiation_result.chosen_dtls_srtp_profile != MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_80 &&
+         dtls_srtp_negotiation_result.chosen_dtls_srtp_profile != MBEDTLS_TLS_SRTP_AES128_CM_HMAC_SHA1_32)) {
+        ESP_LOGE(TAG, "DTLS-SRTP profile not negotiated (0x%x)",
+                 (unsigned)dtls_srtp_negotiation_result.chosen_dtls_srtp_profile);
+        return -1;
+    }
     return ret;
 }
 
@@ -689,10 +863,11 @@ int dtls_srtp_read(dtls_srtp_t *dtls_srtp, unsigned char *buf, size_t len)
 {
     int ret = 0;
     int read_bytes = 0;
+    bool timeout_retried = false;
     media_lib_mutex_lock(dtls_srtp->lock, MEDIA_LIB_MAX_LOCK_TIME);
-    while (read_bytes < len) {
+    while (read_bytes < (int)len) {
         measure_start("ssl_read");
-        ret = mbedtls_ssl_read(&dtls_srtp->ssl, buf + read_bytes, len - read_bytes);
+        ret = mbedtls_ssl_read(&dtls_srtp->ssl, buf + read_bytes, len - (size_t)read_bytes);
         measure_stop("ssl_read");
         if (ret > 0) {
             read_bytes += ret;
@@ -702,6 +877,9 @@ int dtls_srtp_read(dtls_srtp_t *dtls_srtp, unsigned char *buf, size_t len)
             ESP_LOGE(TAG, "Detected DTLS connection close ret %d", ret);
             ret = MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY;
             break;
+        } else if (ret == MBEDTLS_ERR_SSL_TIMEOUT && !timeout_retried) {
+            timeout_retried = true;
+            continue;
         } else if (ret == MBEDTLS_ERR_SSL_WANT_READ || ret == MBEDTLS_ERR_SSL_TIMEOUT) {
             ret = 0;
             break;
@@ -711,7 +889,7 @@ int dtls_srtp_read(dtls_srtp_t *dtls_srtp, unsigned char *buf, size_t len)
             break;
         }
     }
-    if (ret != -1 && read_bytes) {
+    if (ret != MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY && read_bytes) {
         ret = read_bytes;
     }
     media_lib_mutex_unlock(dtls_srtp->lock);

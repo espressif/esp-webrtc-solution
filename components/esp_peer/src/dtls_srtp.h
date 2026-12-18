@@ -24,6 +24,13 @@
 
 #pragma once
 
+#ifndef MBEDTLS_ALLOW_PRIVATE_ACCESS
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
+#endif
+#ifndef MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#define MBEDTLS_DECLARE_PRIVATE_IDENTIFIERS
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include "esp_idf_version.h"
@@ -107,7 +114,9 @@ typedef struct {
     media_lib_mutex_handle_t lock;
     int                      (*udp_send)(void *ctx, const unsigned char *buf, size_t len);
     int                      (*udp_recv)(void *ctx, unsigned char *buf, size_t len);
+    const char              *(*get_remote_fingerprint)(void *ctx);
     mbedtls_timing_delay_context timer; /* per-session DTLS timer (avoid static reuse) */
+    uint8_t                  hs_resumable;
 #if defined(DTLS_USE_CH_REASM_BIO)
     /*
      * Lazy ClientHello reassembly BIO.
@@ -132,6 +141,7 @@ typedef struct {
     dtls_srtp_role_t role;
     int              (*udp_send)(void *ctx, const unsigned char *buf, size_t len);
     int              (*udp_recv)(void *ctx, unsigned char *buf, size_t len);
+    const char      *(*get_remote_fingerprint)(void *ctx);
     void             *ctx;
 } dtls_srtp_cfg_t;
 
