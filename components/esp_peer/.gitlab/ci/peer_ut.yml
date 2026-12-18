@@ -1,0 +1,166 @@
+# Extra hardware UT for components/esp_peer/test_apps.
+# Example and solution builds stay in .gitlab/ci/build_webrtc_solutions.yml.
+#
+# Matrix:
+#   IDF v5.5  + esp32s3
+#   IDF v6.1  + esp32s3
+#   IDF v6.1  + esp32s31 (idf.py --preview)
+#
+# Compile on the build runners (tag `build`, same as the example matrix).
+# On-target pytest is commented out until the lab LAN can reach the harness.
+# A green pipeline only requires these builds.
+
+.peer_ut_rules:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes:
+        - components/esp_peer/**/*
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_BRANCH'
+      changes:
+        - components/esp_peer/**/*
+        - .gitlab-ci.yml
+    - if: '$CI_COMMIT_TAG'
+      changes:
+        - components/esp_peer/**/*
+        - .gitlab-ci.yml
+
+.build_peer_ut:
+  stage: build
+  interruptible: true
+  timeout: 1 hours
+  tags:
+    - build
+  dependencies: []
+  extends:
+    - .peer_ut_rules
+  artifacts:
+    when: always
+    expire_in: 4 days
+    paths:
+      - "components/esp_peer/test_apps/build_*/bootloader/*.bin"
+      - "components/esp_peer/test_apps/build_*/bootloader/*.elf"
+      - "components/esp_peer/test_apps/build_*/*.bin"
+      - "components/esp_peer/test_apps/build_*/*.elf"
+      - "components/esp_peer/test_apps/build_*/partition_table/*.bin"
+      - "components/esp_peer/test_apps/build_*/flasher_args.json"
+      - "components/esp_peer/test_apps/build_*/flash_project_args"
+      - "components/esp_peer/test_apps/build_*/config/sdkconfig.json"
+      - "components/esp_peer/test_apps/build_*/sdkconfig"
+      - "components/esp_peer/test_apps/build_*/project_description.json"
+  script:
+    - source "${CI_PROJECT_DIR}/components/esp_peer/tools/ci/utils.sh"
+    - peer_time build_peer_ut build_peer_ut
+
+# .target_peer_ut:
+#   stage: target_test
+#   interruptible: true
+#   timeout: 1 hours
+#   retry:
+#     max: 1
+#     when:
+#       - runner_system_failure
+#       - stuck_or_timeout_failure
+#       - scheduler_failure
+#   allow_failure: true
+#   extends:
+#     - .peer_ut_rules
+#   variables:
+#     ESPBAUD: "115200"
+#   before_script:
+#     - python3 -m pip install pytest pytest-embedded-idf pytest-embedded-serial-esp pytest-rerunfailures pytest-timeout || python3 -m pip install --break-system-packages pytest pytest-embedded-idf pytest-embedded-serial-esp pytest-rerunfailures pytest-timeout
+#   script:
+#     - source "${CI_PROJECT_DIR}/components/esp_peer/tools/ci/utils.sh"
+#     - peer_time pytest_peer_ut pytest_peer_ut
+#   artifacts:
+#     when: always
+#     expire_in: 1 week
+#     paths:
+#       - components/esp_peer/ci_logs/
+#       - XUNIT_RESULT_*.xml
+#     reports:
+#       junit: XUNIT_RESULT_*.xml
+
+build_peer_ut_esp32s3_v55:
+  extends: .build_peer_ut
+  image: espressif/idf:release-v5.5
+  variables:
+    BUILD_TARGET: "esp32s3"
+    IDF_VER_SLUG: "v55"
+    IDF_VER_NAME: "v5.5"
+
+build_peer_ut_esp32s3_v61:
+  extends: .build_peer_ut
+  image: espressif/idf:release-v6.1
+  variables:
+    BUILD_TARGET: "esp32s3"
+    IDF_VER_SLUG: "v61"
+    IDF_VER_NAME: "v6.1"
+
+build_peer_ut_esp32s31_v61:
+  extends: .build_peer_ut
+  image: espressif/idf:release-v6.1
+  variables:
+    BUILD_TARGET: "esp32s31_preview"
+    IDF_VER_SLUG: "v61"
+    IDF_VER_NAME: "v6.1"
+
+# pytest_peer_ut_esp32s3_v55:
+#   extends: .target_peer_ut
+#   image: "$CI_DOCKER_REGISTRY/target-test-env-v5.5:2"
+#   tags: [ESP32S3, ESP_GMF_COMPONENT]
+#   needs:
+#     - job: build_peer_ut_esp32s3_v55
+#       artifacts: true
+#   variables:
+#     BUILD_TARGET: "esp32s3"
+#     IDF_VER_SLUG: "v55"
+#     IDF_VER_NAME: "v5.5"
+#
+# pytest_peer_ut_esp32s3_v61:
+#   extends: .target_peer_ut
+#   image: "$CI_DOCKER_REGISTRY/target-test-env-v6.1:1"
+#   tags: [ESP32S3, ESP_GMF_COMPONENT]
+#   needs:
+#     - job: build_peer_ut_esp32s3_v61
+#       artifacts: true
+#   variables:
+#     BUILD_TARGET: "esp32s3"
+#     IDF_VER_SLUG: "v61"
+#     IDF_VER_NAME: "v6.1"
+#
+# pytest_peer_ut_esp32s31_v61:
+#   extends: .target_peer_ut
+#   image: "$CI_DOCKER_REGISTRY/target-test-env-v6.1:1"
+#   tags: [ESP32S31, ESP_GMF_COMPONENT]
+#   needs:
+#     - job: build_peer_ut_esp32s31_v61
+#       artifacts: true
+#   variables:
+#     BUILD_TARGET: "esp32s31_preview"
+#     IDF_VER_SLUG: "v61"
+#     IDF_VER_NAME: "v6.1"
+#
+# peer_ut_report:
+#   stage: report
+#   image: python:3.11
+#   interruptible: true
+#   tags:
+#     - build
+#   extends:
+#     - .peer_ut_rules
+#   needs:
+#     - job: pytest_peer_ut_esp32s3_v55
+#       artifacts: true
+#     - job: pytest_peer_ut_esp32s3_v61
+#       artifacts: true
+#     - job: pytest_peer_ut_esp32s31_v61
+#       artifacts: true
+#   script:
+#     - python3 "${CI_PROJECT_DIR}/components/esp_peer/tools/ci/generate_ut_report.py"
+#   artifacts:
+#     when: always
+#     expire_in: 2 weeks
+#     paths:
+#       - components/esp_peer/ci_logs/

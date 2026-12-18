@@ -1,0 +1,4 @@
+# CI hardware UT. Wi-Fi is applied at runtime from CI_WIFI_SSID / CI_WIFI_PASSWORD.
+# Local coturn uses a lab certificate; TURNS needs these insecure TLS options.
+CONFIG_ESP_TLS_INSECURE=y
+CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y

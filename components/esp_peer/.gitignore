@@ -1,0 +1,5 @@
+ci_logs/
+test_apps/ut/node_modules/
+test_apps/ut/.cache/
+test_apps/ut/.host_env
+**/__pycache__/

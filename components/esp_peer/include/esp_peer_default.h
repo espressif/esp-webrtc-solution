@@ -18,10 +18,10 @@ extern "C" {
  * @brief  Peer default data channel configuration
  */
 typedef struct {
-    uint16_t  cache_timeout;    /*!< Data channel frame keep timeout (unit ms) default: 5000ms if set to 0 */
-    uint32_t  send_cache_size;  /*!< Cache size for outgoing data channel packets (unit Bytes)
+    uint16_t cache_timeout;    /*!< Data channel frame keep timeout (unit ms) default: 5000ms if set to 0 */
+    uint32_t send_cache_size;  /*!< Cache size for outgoing data channel packets (unit Bytes)
                                     default: 100kB if set to 0 */
-    uint32_t  recv_cache_size;  /*!< Cache size for incoming data channel packets (unit Bytes)
+    uint32_t recv_cache_size;  /*!< Cache size for incoming data channel packets (unit Bytes)
                                     default: 100kB if set to 0 */
 } esp_peer_default_data_ch_cfg_t;
 
@@ -29,12 +29,12 @@ typedef struct {
  * @brief  Peer default jitter buffer configuration
  */
 typedef struct {
-    uint16_t  cache_timeout;     /*!< Maximum timeout to keep the received RTP packet (unit ms) default: 100ms if set to 0 */
-    uint16_t  resend_delay;      /*!< Not resend until resend delay reached (unit ms) default: 20ms if set to 0*/
-    uint16_t  pli_send_interval; /*!< Send RTCP PLI interval (unit ms), default: 0(disabled) */
-    uint32_t  cache_size;        /*!< Cache size for incoming data channel frame (unit Bytes)
-                                      For audio jitter buffer default: 100kB if set to 0
-                                      For video jitter buffer default: 400kB if set to 0 */
+    uint16_t cache_timeout;     /*!< Maximum timeout to keep the received RTP packet (unit ms) default: 100ms if set to 0 */
+    uint16_t resend_delay;      /*!< Not resend until resend delay reached (unit ms) default: 20ms if set to 0*/
+    uint16_t pli_send_interval; /*!< Send RTCP PLI interval (unit ms), default: 0(disabled) */
+    uint32_t cache_size;        /*!< Cache size for incoming data channel frame (unit Bytes)
+                                     For audio jitter buffer default: 100kB if set to 0
+                                     For video jitter buffer default: 400kB if set to 0 */
 } esp_peer_default_jitter_cfg_t;
 
 /**
@@ -44,14 +44,14 @@ typedef struct {
  *        Without these features, packet loss may result in audio glitches and mosaic-like video artifacts
  */
 typedef struct {
-    esp_peer_default_jitter_cfg_t  audio_recv_jitter;  /*!< Audio jitter buffer configuration */
-    esp_peer_default_jitter_cfg_t  video_recv_jitter;  /*!< Video jitter buffer configuration */
-    uint32_t                       send_pool_size;     /*!< Send pool size for outgoing RTP packets (unit Bytes)
-                                                            default: 400kB if set to 0 */
-    uint32_t                       send_queue_num;     /*!< Maximum queue number to hold outgoing RTP packet metadata info
-                                                            default: 256 */
-    uint16_t                       max_resend_count;   /*!< Maximum resend count for one RTP packet
-                                                            default: 3 times */
+    esp_peer_default_jitter_cfg_t audio_recv_jitter;  /*!< Audio jitter buffer configuration */
+    esp_peer_default_jitter_cfg_t video_recv_jitter;  /*!< Video jitter buffer configuration */
+    uint32_t                      send_pool_size;     /*!< Send pool size for outgoing RTP packets (unit Bytes)
+                                                           default: 400kB if set to 0 */
+    uint32_t                      send_queue_num;     /*!< Maximum queue number to hold outgoing RTP packet metadata info
+                                                           default: 256 */
+    uint16_t                      max_resend_count;   /*!< Maximum resend count for one RTP packet
+                                                           default: 3 times */
 } esp_peer_default_rtp_cfg_t;
 
 /**
@@ -90,8 +90,8 @@ typedef struct {
                                                                Default: 5 (0 = use default, 0xFF = disable check). */
     bool                          ice_use_lite_mode;      /**< Enable ICE Lite mode (simplified ICE for always-on servers) */
     bool                          insecure_skip_turn_cert_verify; /*!< INSECURE: skip TURNS (TURN-over-TLS) server certificate
-                                                                       verification. Only enable for lab/testing against a TURN server
-                                                                       with a self-signed certificate. On ESP targets this additionally
+                                                               verification. Only enable for lab/testing against a TURN server
+                                                               with a self-signed certificate. On ESP targets this additionally
                                                                requires CONFIG_ESP_TLS_INSECURE=y and
                                                                CONFIG_ESP_TLS_SKIP_SERVER_CERT_VERIFY=y in sdkconfig. */
     esp_peer_default_twcc_cfg_t   twcc_cfg;              /*!< Transport-wide congestion control configuration */
@@ -120,7 +120,7 @@ typedef enum {
 /**
  * @brief  Set DTLS cipher preference for the next handshake
  *
- * @return 
+ * @return
  *       - 0  On success
  *       - -1 If pref is invalid
  */

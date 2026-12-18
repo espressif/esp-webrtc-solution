@@ -739,9 +739,13 @@
             }
         }
 
-        // RTP Transformer worker code for audio (Receiver & Sender)
+        // RTP Transformer worker for audio (G711 + Opus). Encoded Transform sees
+        // codec payload only (no RTP header). Framing must match ESP webrtc.c:
+        //   [u32 LE size][payload][u32 LE tail_len][TAIL_<n>\0]
+        // Video uses a separate passthrough worker.
         const rtpAudioTransformerWorkerCode = `
             let count = 0;
+            let bad = 0;
             self.onrtctransform = (event) => {
                 const { readable, writable } = event.transformer;
                 const reader = readable.getReader(), writer = writable.getWriter();
@@ -758,9 +762,19 @@
                                 const n = view.getUint32(0, true), m = view.getUint32(4 + n, true);
                                 if (data.length === 8 + n + m) {
                                     const tail = new TextDecoder().decode(data.slice(8 + n));
-                                    if (tail.startsWith('TAIL_') && count++ % 100 === 0)
-                                        console.log('[Audio Receiver] Verified:', tail);
-                                    value.data = data.slice(4, 4 + n).buffer;
+                                    if (tail.startsWith('TAIL_')) {
+                                        if (count++ % 100 === 0)
+                                            console.log('[Audio Receiver] Verified:', tail, 'payload=', n);
+                                        value.data = data.slice(4, 4 + n).buffer;
+                                    } else {
+                                        bad++;
+                                        if (bad <= 5 || bad % 50 === 0)
+                                            console.warn('[Audio Receiver] bad tail len=', data.length, 'n=', n, 'm=', m, 'bad=', bad);
+                                    }
+                                } else {
+                                    bad++;
+                                    if (bad <= 5 || bad % 50 === 0)
+                                        console.warn('[Audio Receiver] len mismatch got=', data.length, 'expect=', 8 + n + m, 'bad=', bad);
                                 }
                             } else {
                                 const tail = \`TAIL_\${count++}\\0\`, tailB = new TextEncoder().encode(tail);
@@ -772,7 +786,9 @@
                                 out.set(tailB, 8 + data.length);
                                 value.data = out.buffer;
                             }
-                        } catch (e) {}
+                        } catch (e) {
+                            console.warn('[Audio Transform] error', e);
+                        }
                         await writer.write(value);
                     }
                 })();
