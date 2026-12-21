@@ -228,6 +228,7 @@ static inline void dtls_srtp_conf_verify_peer(dtls_srtp_t *dtls_srtp)
     if (dtls_srtp->get_remote_fingerprint) {
         mbedtls_ssl_conf_authmode(&dtls_srtp->conf, MBEDTLS_SSL_VERIFY_REQUIRED);
         mbedtls_ssl_conf_verify(&dtls_srtp->conf, dtls_srtp_verify_cert, dtls_srtp);
+        mbedtls_ssl_conf_cert_req_ca_list(&dtls_srtp->conf, MBEDTLS_SSL_CERT_REQ_CA_LIST_DISABLED);
     } else if (dtls_srtp->role == DTLS_SRTP_ROLE_CLIENT) {
         mbedtls_ssl_conf_authmode(&dtls_srtp->conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     }
