@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.1
+
+### Bug Fixes
+
+- Fixed DTLS handshake fail with Pion by omitting the CertificateRequest CA list
+
 ## v1.6.0
 
 ### Features
